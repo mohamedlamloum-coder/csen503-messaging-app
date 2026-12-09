@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#0f766e" />
+  <title>LAN Chat</title>
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <!-- ============ login / register ============ -->
+  <section id="auth-view" class="auth" hidden>
+    <form id="auth-form" class="auth-card" autocomplete="on">
+      <h1>LAN Chat</h1>
+      <p class="muted">CSEN 503 real-time messaging</p>
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" data-mode="login">Log in</button>
+        <button type="button" class="tab" data-mode="register">Register</button>
+      </div>
+      <label>Username
+        <input name="username" required minlength="3" maxlength="20" autocapitalize="none" autocomplete="username" />
+      </label>
+      <label class="register-only" hidden>Display name
+        <input name="displayName" maxlength="40" autocomplete="name" />
+      </label>
+      <label>Password
+        <input name="password" type="password" required minlength="4" autocomplete="current-password" />
+      </label>
+      <p id="auth-error" class="error" role="alert"></p>
+      <button type="submit" class="primary" id="auth-submit">Log in</button>
+    </form>
+  </section>
+
+  <!-- ============ main app ============ -->
+  <section id="app-view" class="app" hidden>
+    <aside class="sidebar">
+      <header class="bar">
+        <div class="me">
+          <span class="avatar" id="me-avatar"></span>
+          <div>
+            <strong id="me-name"></strong>
+            <div class="status-line"><span id="status-dot" class="dot"></span><span id="status-text">offline</span></div>
+          </div>
+        </div>
+        <button class="icon" id="logout-btn" title="Log out" aria-label="Log out">⎋</button>
+      </header>
+
+      <div class="protocol-row">
+        <label for="protocol-select">Protocol</label>
+        <select id="protocol-select">
+          <option value="mcp">MCP/1.0 (WebSocket)</option>
+          <option value="sse">JSON (HTTP + SSE)</option>
+        </select>
+        <span id="rtt" class="rtt" title="Round-trip time to the server"></span>
+      </div>
+
+      <button class="primary new-chat" id="new-chat-btn">+ New chat</button>
+      <p id="conv-empty" class="muted center">No chats yet. Start one with “New chat”.</p>
+      <ul id="conv-list" class="conv-list"></ul>
+    </aside>
+
+    <main class="chat">
+      <header class="bar">
+        <button class="icon back" id="back-btn" aria-label="Back to chats">‹</button>
+        <div class="chat-title">
+          <strong id="chat-name">Select a chat</strong>
+          <div id="chat-sub" class="muted small"></div>
+        </div>
+      </header>
+      <ol id="messages" class="messages" aria-live="polite"></ol>
+      <form id="composer" class="composer" hidden>
+        <textarea id="composer-input" rows="1" placeholder="Message" maxlength="4000" enterkeyhint="send"></textarea>
+        <button type="submit" class="primary send" aria-label="Send">➤</button>
+      </form>
+    </main>
+  </section>
+
+  <!-- ============ new chat dialog ============ -->
+  <dialog id="new-chat-dialog">
+    <form method="dialog" id="new-chat-form">
+      <h2>New chat</h2>
+      <div class="tabs">
+        <button type="button" class="tab active" data-kind="direct">Direct</button>
+        <button type="button" class="tab" data-kind="group">Group</button>
+      </div>
+      <label class="group-only" hidden>Group name
+        <input id="group-name" maxlength="40" />
+      </label>
+      <p class="muted small" id="pick-hint">Pick a person:</p>
+      <ul id="user-pick" class="user-pick"></ul>
+      <p id="dialog-error" class="error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" id="dialog-cancel">Cancel</button>
+        <button type="submit" class="primary group-only" id="create-group-btn" hidden>Create group</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
