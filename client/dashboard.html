@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Server Metrics</title>
+  <link rel="stylesheet" href="/css/style.css" />
+  <style>
+    body { padding: 16px; max-width: 1000px; margin: 0 auto; }
+    h1 { color: var(--accent); margin: 0 0 4px; }
+    .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 16px 0; }
+    .card { background: var(--panel); border-radius: 14px; padding: 14px; }
+    .card .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .card .k { font-size: 12px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); border-radius: 14px; overflow: hidden; margin-bottom: 16px; }
+    th, td { padding: 8px 10px; text-align: right; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+    th:first-child, td:first-child { text-align: left; }
+    th { font-size: 12px; color: var(--muted); font-weight: 600; }
+    h2 { font-size: 16px; margin: 20px 0 8px; }
+    .wrap { overflow-x: auto; }
+  </style>
+</head>
+<body>
+  <h1>Server metrics</h1>
+  <div class="muted small">Live, updated every second · <span id="conn">connecting…</span></div>
+
+  <div class="cards">
+    <div class="card"><div class="v" id="active">–</div><div class="k">active connections</div></div>
+    <div class="card"><div class="v" id="online">–</div><div class="k">users online</div></div>
+    <div class="card"><div class="v" id="rate">–</div><div class="k">messages in / s</div></div>
+    <div class="card"><div class="v" id="proc">–</div><div class="k">avg server processing (ms)</div></div>
+    <div class="card"><div class="v" id="stored">–</div><div class="k">messages stored</div></div>
+    <div class="card"><div class="v" id="dups">–</div><div class="k">duplicates suppressed</div></div>
+    <div class="card"><div class="v" id="uptime">–</div><div class="k">uptime</div></div>
+  </div>
+
+  <h2>Per protocol</h2>
+  <div class="wrap">
+    <table>
+      <thead><tr><th>Protocol</th><th>Active</th><th>Total conns</th><th>Msgs in</th><th>Msgs out</th><th>In msg/s</th><th>Out msg/s</th><th>In B/s</th><th>Out B/s</th><th>Bytes in</th><th>Bytes out</th><th>Errors</th></tr></thead>
+      <tbody id="protocols"></tbody>
+    </table>
+  </div>
+
+  <h2>Client round-trip times (reported by phones)</h2>
+  <div class="wrap">
+    <table>
+      <thead><tr><th>User</th><th>Protocol</th><th>RTT (ms)</th><th>Reported</th></tr></thead>
+      <tbody id="rtts"></tbody>
+    </table>
+  </div>
+  <div class="muted small">Online: <span id="online-list"></span></div>
+
+  <script type="module">
+    import { el } from '/js/util.js';
+    const $ = (id) => document.getElementById(id);
+    const names = { mcp: 'MCP/1.0 (WebSocket)', sse: 'JSON (HTTP + SSE)', rest: 'REST (auth, convs, metrics)' };
+    const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
+    const dur = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`;
+
+    const es = new EventSource('/api/metrics/stream');
+    es.onopen = () => ($('conn').textContent = 'connected');
+    es.onerror = () => ($('conn').textContent = 'reconnecting…');
+    es.onmessage = (ev) => {
+      const s = JSON.parse(ev.data);
+      $('active').textContent = s.activeConnections;
+      $('online').textContent = s.onlineUsers.length;
+      $('rate').textContent = (s.protocols.mcp.msgsInPerSec + s.protocols.sse.msgsInPerSec).toFixed(1);
+      $('proc').textContent = s.processing.avgMs;
+      $('stored').textContent = fmt(s.storedMessages);
+      $('dups').textContent = s.duplicatesSuppressed;
+      $('uptime').textContent = dur(s.uptimeSec);
+      $('online-list').textContent = s.onlineUsers.join(', ') || '—';
+      $('protocols').replaceChildren(
+        ...Object.entries(s.protocols).map(([p, c]) =>
+          el('tr', {}, el('td', {}, names[p] ?? p), ...[c.active, c.totalConnections, c.msgsIn, c.msgsOut, c.msgsInPerSec, c.msgsOutPerSec, fmt(c.bytesInPerSec), fmt(c.bytesOutPerSec), fmt(c.bytesIn), fmt(c.bytesOut), c.errors].map((v) => el('td', {}, v))),
+        ),
+      );
+      $('rtts').replaceChildren(
+        ...(s.clientRtt.length
+          ? s.clientRtt.map((r) => el('tr', {}, el('td', {}, r.username), el('td', {}, r.protocol), el('td', {}, r.rtt), el('td', {}, `${Math.round((Date.now() - r.at) / 1000)}s ago`)))
+          : [el('tr', {}, el('td', { colspan: 4, class: 'muted' }, 'No reports yet'))]),
+      );
+    };
+  </script>
+</body>
+</html>
