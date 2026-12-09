@@ -1,0 +1,17 @@
+{
+  "name": "csen503-messaging-app",
+  "version": "1.0.0",
+  "description": "CSEN 503 real-time client-server messaging system (custom MCP/1.0 over WebSocket + JSON over HTTP/SSE)",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "start": "node server/index.js",
+    "bench": "node bench/bench.js"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "ws": "^8.18.3"
+  }
+}
