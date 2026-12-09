@@ -37,4 +37,7 @@ export class Api {
   createGroup(name, members) { return this.request('POST', '/api/conversations', { kind: 'group', name, members }); }
   sendMessage(msg) { return this.request('POST', '/api/messages', msg); }
   reportRtt(protocol, rtt) { return this.request('POST', '/api/metrics/rtt', { protocol, rtt }); }
+  typing(convId, typing) { return this.request('POST', '/api/typing', { convId, typing }); }
+  receipt(convId, kind, seq) { return this.request('POST', '/api/receipts', { convId, kind, seq }); }
+  ping(conn, rtt) { return this.request('POST', '/api/ping', { conn, rtt, ts: Date.now() }); }
 }
