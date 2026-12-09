@@ -35,13 +35,15 @@ export const VERBS = Object.freeze({
   SEND: ['Id', 'Conv'],                  // send a chat message (body = text)
   SYNC: ['Since'],                       // "give me every message with seq > Since"
   PING: ['Ts'],                          // keep-alive + round-trip-time measurement
+  TYPING: ['Conv', 'State'],             // State: 1 = started typing, 0 = stopped (not stored)
+  RECEIPT: ['Conv', 'Kind', 'Seq'],      // Kind: delivered | read — "I have everything in Conv up to Seq"
   // server -> client
   'AUTH-OK': ['User'],                   // authentication succeeded
   ACK: ['Id', 'Seq'],                    // message Id was stored with global sequence number Seq
   MSG: ['Seq', 'Id', 'Conv', 'From', 'Ts'], // a chat message delivered to this client
   'SYNC-END': ['Last', 'More'],          // end of a sync page (More: 1 => ask again)
   PONG: ['Ts'],                          // answer to PING, echoes the client's Ts
-  EVENT: ['Type'],                       // side-channel events (presence, new conversation); body = JSON
+  EVENT: ['Type'],                       // side-channel events: presence | conversation | typing | receipt; body = JSON
   ERR: ['Code'],                         // error; body = human-readable reason
 });
 

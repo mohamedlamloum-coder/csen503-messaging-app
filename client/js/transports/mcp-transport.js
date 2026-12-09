@@ -4,14 +4,15 @@
  * Every transport exposes the same small interface so the UI does not care
  * which protocol is active:
  *   connect(token, getSince)   send(pending) -> bool   close()   rtt
+ *   sendTyping(convId, bool)   sendReceipt(convId, kind, seq)
  * and reports back through `handlers`:
  *   onStatus(state)  onReady()  onMessage(msg)  onAck(id, msg)
  *   onEvent(type, data)  onSendError(id, reason)  onAuthError()
  */
 import { encodeFrame, decodeFrame } from '/shared/mcp-codec.js';
 
-const PING_EVERY_MS = 5000;
-const DEAD_AFTER_MS = 12000; // no PONG for this long => assume the socket is dead
+const PING_EVERY_MS = 3000;
+const DEAD_AFTER_MS = 9000; // no PONG for this long => assume the socket is dead
 
 export class McpTransport {
   name = 'mcp';
@@ -31,8 +32,21 @@ export class McpTransport {
     this.getSince = getSince;
     this.stopped = false;
     this.onlineListener = () => this.reconnectNow();
+    // The OS tells us the network is gone (airplane mode): drop the socket now
+    // instead of waiting for the ping timeout, so the UI shows "offline" at once.
+    this.offlineListener = () => this.dropSocket();
     window.addEventListener('online', this.onlineListener);
+    window.addEventListener('offline', this.offlineListener);
     this.open();
+  }
+
+  sendTyping(convId, typing) {
+    if (this.ready) this.write('TYPING', { Conv: convId, State: typing ? 1 : 0 });
+  }
+
+  /** Returns false when offline; the app retries after reconnecting. */
+  sendReceipt(convId, kind, seq) {
+    return this.ready && this.write('RECEIPT', { Conv: convId, Kind: kind, Seq: seq });
   }
 
   open() {
@@ -42,10 +56,12 @@ export class McpTransport {
     const ws = (this.ws = new WebSocket(`${scheme}://${location.host}/mcp`));
 
     ws.onopen = () => {
+      if (this.ws !== ws) return ws.close(); // superseded while connecting
       this.retry = 0;
       this.write('AUTH', { Token: this.token });
     };
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return; // frames from an abandoned socket
       let frame;
       try {
         frame = decodeFrame(ev.data);
@@ -141,13 +157,29 @@ export class McpTransport {
     const ping = () => {
       if (Date.now() - this.lastPong > DEAD_AFTER_MS) {
         // Half-open TCP (e.g. phone changed network): force a reconnect.
-        this.ws?.close();
+        this.dropSocket();
         return;
       }
       this.write('PING', { Ts: Date.now(), Rtt: this.rtt ?? undefined });
     };
     ping();
     this.pingTimer = setInterval(ping, PING_EVERY_MS);
+  }
+
+  /**
+   * Abandon the current socket immediately. ws.close() alone can wait a long
+   * time for the closing handshake on a dead network, so we stop listening to
+   * the old socket and switch to "offline" + reconnect right away.
+   */
+  dropSocket() {
+    const ws = this.ws;
+    if (!ws) return;
+    this.ws = null; // its onclose will now be ignored
+    try { ws.close(); } catch { /* already closed */ }
+    this.ready = false;
+    clearInterval(this.pingTimer);
+    this.h.onStatus('offline');
+    this.scheduleReconnect();
   }
 
   scheduleReconnect() {
@@ -170,6 +202,7 @@ export class McpTransport {
     clearInterval(this.pingTimer);
     clearTimeout(this.reconnectTimer);
     window.removeEventListener('online', this.onlineListener);
+    window.removeEventListener('offline', this.offlineListener);
     const ws = this.ws;
     this.ws = null;
     ws?.close();

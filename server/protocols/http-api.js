@@ -19,8 +19,15 @@
  */
 import { performance } from 'node:perf_hooks';
 import { ChatError } from '../chat-service.js';
+import { lanAddresses } from '../network.js';
 
-const SSE_HEARTBEAT_MS = 15_000;
+// Server -> client: an "hb" event every 4 s lets the phone notice a dead stream.
+const SSE_HEARTBEAT_MS = 4_000;
+// Client -> server: phones POST /api/ping every 3 s. A stream whose phone has
+// been silent for 7 s is closed (airplane mode / out of range), so the
+// active-connection count drops within ~10 s. Only enforced once a client has
+// pinged at least once (the benchmark's simple SSE clients never ping).
+const SSE_CLIENT_TIMEOUT_MS = 7_000;
 const MAX_JSON_BYTES = 64 * 1024;
 let nextConnId = 1;
 
@@ -85,9 +92,22 @@ export function createApiHandler({ chat, auth, metrics, repo }) {
       metrics.bytesOut(protocol, Buffer.byteLength(chunk));
     };
     write('retry: 2000\n\n'); // ask the browser to reconnect after 2 s
-    const ping = setInterval(() => write(': ping\n\n'), SSE_HEARTBEAT_MS);
+    const ping = setInterval(() => write(`event: hb\ndata: ${Date.now()}\n\n`), SSE_HEARTBEAT_MS);
     return { write, stop: () => clearInterval(ping) };
   }
+
+  /** Live SSE chat streams by connection id (for /api/ping liveness). */
+  const sseConns = new Map();
+  const sweeper = setInterval(() => {
+    const now = Date.now();
+    for (const conn of sseConns.values()) {
+      if (conn.lastBeat && now - conn.lastBeat > SSE_CLIENT_TIMEOUT_MS) {
+        console.log(`[x] ${conn.user.username} stopped pinging on sse — closing its stream`);
+        conn.res.destroy(); // fires req 'close' => removeConnection
+      }
+    }
+  }, 1000);
+  sweeper.unref();
 
   /** GET /api/stream — the downstream half of Protocol #2. */
   function handleStream(req, res, url) {
@@ -105,11 +125,14 @@ export function createApiHandler({ chat, auth, metrics, repo }) {
       protocol: 'sse',
       user,
       remote: req.socket.remoteAddress,
+      res,
+      lastBeat: null,
       deliverMessage: sendMessage,
       deliverEvent: (type, data) => sse.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`),
     };
+    sseConns.set(conn.id, conn);
 
-    sse.write(`event: hello\ndata: ${JSON.stringify({ user: user.username })}\n\n`);
+    sse.write(`event: hello\ndata: ${JSON.stringify({ user: user.username, conn: conn.id })}\n\n`);
     // Replay what the client missed. Everything here is synchronous, so no new
     // message can slip in between the replay and the registration below.
     let cursor = since;
@@ -124,6 +147,7 @@ export function createApiHandler({ chat, auth, metrics, repo }) {
 
     req.on('close', () => {
       sse.stop();
+      sseConns.delete(conn.id);
       metrics.connClosed('sse');
       chat.removeConnection(conn);
     });
@@ -190,6 +214,35 @@ export function createApiHandler({ chat, auth, metrics, repo }) {
     },
     // Pull-style sync (used by the benchmark and as a fallback)
     'GET /api/sync': async (req, url) => [200, chat.syncPage(requireUser(req, url), url.searchParams.get('since')), 'sse'],
+
+    // Protocol #2 upstream: typing indicator and delivery/read receipts
+    'POST /api/typing': async (req, url) => {
+      const user = requireUser(req, url);
+      const { json, size } = await readJson(req);
+      metrics.bytesIn('sse', size);
+      chat.setTyping(user, json.convId, json.typing);
+      return [204, null];
+    },
+    'POST /api/receipts': async (req, url) => {
+      const user = requireUser(req, url);
+      const { json, size } = await readJson(req);
+      metrics.bytesIn('sse', size);
+      const r = chat.receipt(user, json.convId, json.kind, json.seq);
+      return [200, { deliveredSeq: r.deliveredSeq, readSeq: r.readSeq }, 'sse'];
+    },
+    // Protocol #2 keep-alive: proves the phone behind SSE stream `conn` is still there.
+    'POST /api/ping': async (req, url) => {
+      const user = requireUser(req, url);
+      const { json, size } = await readJson(req);
+      metrics.bytesIn('sse', size);
+      const conn = sseConns.get(Number(json.conn));
+      if (conn && conn.user.id === user.id) conn.lastBeat = Date.now();
+      if (Number.isFinite(Number(json.rtt)) && json.rtt !== null) metrics.reportClientRtt(user.username, 'sse', Number(json.rtt));
+      return [200, { ts: json.ts ?? null, alive: !!conn }, 'sse'];
+    },
+
+    // Addresses phones can use (the dashboard turns them into a QR code)
+    'GET /api/server-info': async () => [200, { addresses: lanAddresses() }],
 
     'GET /api/metrics': async () => [200, snapshot()],
     'POST /api/metrics/rtt': async (req, url) => {
