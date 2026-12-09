@@ -11,7 +11,9 @@
  *   C: SYNC (Since)          S: MSG ... MSG, SYNC-END (Last, More)
  *   C: SEND (Id, Conv)       S: ACK (Id, Seq)  + MSG to every member
  *   C: PING (Ts)             S: PONG (Ts)
- *   S: EVENT (Type: presence | conversation)  body = JSON
+ *   C: TYPING (Conv, State)  S: EVENT typing   to the other members
+ *   C: RECEIPT (Conv, Kind, Seq)  S: EVENT receipt  to every member (✓✓)
+ *   S: EVENT (Type: presence | conversation | typing | receipt)  body = JSON
  */
 import { WebSocketServer } from 'ws';
 import { performance } from 'node:perf_hooks';
@@ -19,7 +21,9 @@ import { encodeFrame, decodeFrame, McpError } from '../../shared/mcp-codec.js';
 import { ChatError } from '../chat-service.js';
 
 const PROTOCOL = 'mcp';
-const HEARTBEAT_MS = 15_000;     // detect phones that vanished without closing TCP
+// Detect phones that vanished without closing TCP (airplane mode, out of range):
+// a socket that misses one ping is dropped, so it disappears within 4-8 s.
+const HEARTBEAT_MS = 4_000;
 const AUTH_TIMEOUT_MS = 10_000;  // sockets must authenticate quickly
 let nextConnId = 1;
 
@@ -98,6 +102,14 @@ export function attachMcpProtocol(httpServer, { chat, auth, metrics }) {
         send('PONG', { Ts: frame.headers.Ts });
         // the client puts its last measured round-trip time into the PING
         if (frame.headers.Rtt) metrics.reportClientRtt(conn.user.username, PROTOCOL, Number(frame.headers.Rtt));
+      },
+
+      TYPING(frame) {
+        chat.setTyping(conn.user, frame.headers.Conv, frame.headers.State === '1');
+      },
+
+      RECEIPT(frame) {
+        chat.receipt(conn.user, frame.headers.Conv, frame.headers.Kind, frame.headers.Seq);
       },
     };
 
