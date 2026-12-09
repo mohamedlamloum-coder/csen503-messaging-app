@@ -42,7 +42,10 @@ Additional features: **(1) user registration + persistent SQLite history** and *
 - **MCP:** one long-lived TCP connection per phone, upgraded from HTTP to WebSocket (full duplex: the server can push at any time).
 - **SSE:** one long-lived TCP connection for the downstream stream, plus short HTTP requests (reused through keep-alive) for upstream messages.
 - `TCP_NODELAY` is enabled on SSE sockets (and by default in `ws`), so small chat messages are not delayed by Nagle's algorithm.
-- **Dead connections:** the server pings every WebSocket every 15 s and terminates any socket that missed the previous ping. The MCP client sends `PING` every 5 s and reconnects if no `PONG` arrives within 12 s. This catches *half-open* TCP connections, such as a phone that left Wi-Fi without closing its socket.
+- **Dead connections** (*half-open* TCP, e.g. a phone switched to airplane mode without closing its socket):
+  - MCP: the server pings every WebSocket every 4 s and terminates a socket that missed the previous ping → dropped within ~6 s (measured).
+  - SSE: the phone POSTs `/api/ping` every 3 s; the server closes a stream that has been silent for 7 s → dropped within ~7 s (measured).
+  - Clients: MCP sends `PING` every 3 s and reconnects if no `PONG` for 9 s; SSE reopens if no `hb` event for 10 s. Both also react at once to the browser's `offline`/`online` events.
 - **Graceful closing:** each socket has its own `close`/`error` handlers, and fan-out wraps every delivery in `try/catch`. A crashed or closed client only removes itself and never disrupts the others.
 - **Reconnects:** clients reconnect automatically with exponential back-off (0.5 s → 5 s), and immediately when the browser fires its `online` event.
 
@@ -51,8 +54,8 @@ Additional features: **(1) user registration + persistent SQLite history** and *
 - **Text format** inspired by HTTP/STOMP. One WebSocket message carries exactly one frame:
   `MCP/1.0 <VERB>\n` + `Header: value\n`… + `Length: <bytes>\n` + `\n` + body.
 - **`Length` is mandatory.** The decoder rejects frames whose body size does not match, that use an unknown version or verb, have malformed header lines, or miss a header the verb requires. Malformed input therefore never reaches the application logic: the server answers `ERR` and the socket stays open.
-- **Client → server verbs:** `AUTH(Token)`, `SYNC(Since)`, `SEND(Id, Conv, Ts)`, `PING(Ts, Rtt)`.
-- **Server → client verbs:** `AUTH-OK`, `MSG(Seq, Id, Conv, From, Ts)`, `ACK(Id, Seq)`, `SYNC-END(Last, More)`, `PONG(Ts)`, `EVENT(Type)` (JSON body), `ERR(Code, Id)`.
+- **Client → server verbs:** `AUTH(Token)`, `SYNC(Since)`, `SEND(Id, Conv, Ts)`, `PING(Ts, Rtt)`, `TYPING(Conv, State)` (1 = started, 0 = stopped; not stored), `RECEIPT(Conv, Kind, Seq)` (Kind = `delivered` | `read`: "I have every message of Conv up to Seq").
+- **Server → client verbs:** `AUTH-OK`, `MSG(Seq, Id, Conv, From, Ts)`, `ACK(Id, Seq)`, `SYNC-END(Last, More)`, `PONG(Ts)`, `EVENT(Type)` (JSON body; Type = `presence` | `conversation` | `typing` | `receipt`), `ERR(Code, Id)`.
 - **Session flow:**
   - `AUTH` → `AUTH-OK`
   - `SYNC Since: n` → missed `MSG`s, then `SYNC-END` (paged in batches of 500; `More: 1` means ask again)
@@ -61,8 +64,8 @@ Additional features: **(1) user registration + persistent SQLite history** and *
 
 ## 6. Application layer — Protocol 2: JSON over HTTP + SSE
 
-- **Upstream:** `POST /api/messages` with `{id, convId, body, clientTs}`. The HTTP response is the ACK: `{id, seq, serverTs, duplicate}`.
-- **Downstream:** `GET /api/stream` returns a `text/event-stream`. Each message is sent as `id: <seq>`, `event: message`, `data: <JSON>`. Other events are `presence`, `conversation`, `synced` and `hello`.
+- **Upstream:** `POST /api/messages` with `{id, convId, body, clientTs}`. The HTTP response is the ACK: `{id, seq, serverTs, duplicate}`. Also `POST /api/typing {convId, typing}`, `POST /api/receipts {convId, kind, seq}` and `POST /api/ping {conn, rtt}` (keep-alive + RTT).
+- **Downstream:** `GET /api/stream` returns a `text/event-stream`. Each message is sent as `id: <seq>`, `event: message`, `data: <JSON>`. Other events are `hello` (carries the connection id), `synced`, `presence`, `conversation`, `typing`, `receipt` and `hb` (heartbeat every 4 s).
 - **Offline sync comes from the standard:** when the stream drops, the browser's `EventSource` reconnects by itself and sends `Last-Event-ID: <seq>`, and the server replays everything after that seq.
 - **Pros:** plain HTTP, easy to debug with any HTTP tool, and works through proxies.
 - **Cons:** each message pays for a full HTTP request (headers plus a round trip), so latency is higher (§9).
@@ -90,6 +93,13 @@ Additional features: **(1) user registration + persistent SQLite history** and *
   - A conversation is `direct` (unique pair, enforced through `direct_key`) or `group` (any members).
   - The server fans messages out to every member's devices.
   - Online members see a new conversation appear immediately (a `conversation` event).
+- **User interface extras** (not graded features, they make the protocol behaviour visible):
+  - Ticks: 🕓 queued offline · ✓ stored on the server (ACK) · ✓✓ on every recipient's device · gold ✓✓ read. Receipts are one cursor per member per conversation (`members.delivered_seq` / `read_seq`), not one row per message, because seq numbers are ordered.
+  - Typing indicator, online dots and "last seen", connection banner ("offline — N messages will send", "back online · N missed messages synced").
+  - In-app alerts: pop-up, sound and vibration, unread count in the tab title. System notifications need HTTPS, so they are not used over plain `http://`.
+  - Installable on the home screen (web app manifest + icons; full screen, no browser bar).
+  - "Scan to join" QR code on the dashboard; date separators, grouped bubbles, "↓ new messages" button, live latency badge.
+  - Phones: Enter inserts a new line, the ➤ button sends (multi-line messages); desktop: Enter sends, Shift+Enter new line.
 - **Security note:** traffic is unencrypted HTTP on the LAN. Tokens are sent in an `Authorization` header, or in the query string for `EventSource`, which cannot set headers.
 
 ## 9. Monitoring & performance evaluation

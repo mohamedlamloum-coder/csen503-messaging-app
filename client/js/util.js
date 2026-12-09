@@ -32,11 +32,54 @@ export function formatTime(ts) {
   return new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+const startOfDay = (ts) => new Date(new Date(ts).toDateString()).getTime();
+
+/** "Today", "Yesterday", "Monday", or "3 Dec 2026" — for date separators. */
+export function formatDay(ts) {
+  if (!ts) return '';
+  const diff = Math.round((startOfDay(Date.now()) - startOfDay(ts)) / DAY_MS);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Yesterday';
+  if (diff < 7) return new Date(ts).toLocaleDateString([], { weekday: 'long' });
+  return new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** Time shown in the chat list: "14:05", "Yesterday" or "03/12". */
+export function formatListTime(ts) {
+  if (!ts) return '';
+  const diff = Math.round((startOfDay(Date.now()) - startOfDay(ts)) / DAY_MS);
+  if (diff === 0) return formatTime(ts);
+  if (diff === 1) return 'Yesterday';
+  return new Date(ts).toLocaleDateString([], { day: '2-digit', month: '2-digit' });
+}
+
+/** "just now", "5 min ago", "today at 14:05", "yesterday at 09:12", "3 Dec at 18:00". */
+export function formatLastSeen(ts) {
+  const sec = Math.round((Date.now() - ts) / 1000);
+  if (sec < 60) return 'just now';
+  if (sec < 3600) return `${Math.floor(sec / 60)} min ago`;
+  const day = formatDay(ts);
+  if (day === 'Today' || day === 'Yesterday') return `${day.toLowerCase()} at ${formatTime(ts)}`;
+  return `${new Date(ts).toLocaleDateString([], { day: 'numeric', month: 'short' })} at ${formatTime(ts)}`;
+}
+
 export function initials(name) {
   return String(name || '?')
     .split(/\s+/)
-    .map((p) => p[0])
+    .filter(Boolean)
+    .map((p) => [...p][0])
     .join('')
     .slice(0, 2)
     .toUpperCase();
+}
+
+/**
+ * Stable colour for a name, so each person keeps the same avatar colour.
+ * Hues are limited to 0-50 (red -> orange -> gold) to match the German-flag theme.
+ */
+export function hueOf(key) {
+  let h = 0;
+  for (const ch of String(key ?? '')) h = (h * 31 + ch.codePointAt(0)) % 997;
+  return h % 51;
 }

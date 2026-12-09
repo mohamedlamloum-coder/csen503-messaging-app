@@ -3,16 +3,29 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#0f766e" />
+  <meta name="theme-color" content="#000000" />
   <title>LAN Chat</title>
+  <!-- "Add to Home Screen": app name, icon and full-screen mode (no browser bar) -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="LAN Chat" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <link rel="stylesheet" href="/css/style.css" />
 </head>
 <body>
   <!-- ============ login / register ============ -->
   <section id="auth-view" class="auth" hidden>
     <form id="auth-form" class="auth-card" autocomplete="on">
-      <h1>LAN Chat</h1>
-      <p class="muted">CSEN 503 real-time messaging</p>
+      <div class="brand">
+        <img src="/icons/icon-192.png" alt="" width="56" height="56" />
+        <div>
+          <h1>LAN Chat</h1>
+          <p class="muted">Real-time messaging over your Wi-Fi</p>
+        </div>
+      </div>
       <div class="tabs" role="tablist">
         <button type="button" class="tab active" data-mode="login">Log in</button>
         <button type="button" class="tab" data-mode="register">Register</button>
@@ -28,6 +41,7 @@
       </label>
       <p id="auth-error" class="error" role="alert"></p>
       <button type="submit" class="primary" id="auth-submit">Log in</button>
+      <p class="muted small center">CSEN 503 · MCP/1.0 over WebSocket &amp; JSON over HTTP + SSE</p>
     </form>
   </section>
 
@@ -42,6 +56,7 @@
             <div class="status-line"><span id="status-dot" class="dot"></span><span id="status-text">offline</span></div>
           </div>
         </div>
+        <button class="icon" id="mute-btn" title="Alerts" aria-label="Turn alerts on or off">🔔</button>
         <button class="icon" id="logout-btn" title="Log out" aria-label="Log out">⎋</button>
       </header>
 
@@ -54,26 +69,41 @@
         <span id="rtt" class="rtt" title="Round-trip time to the server"></span>
       </div>
 
-      <button class="primary new-chat" id="new-chat-btn">+ New chat</button>
-      <p id="conv-empty" class="muted center">No chats yet. Start one with “New chat”.</p>
+      <div id="install-tip" class="install-tip" hidden>
+        <span class="install-icon">📲</span>
+        <div><strong>Install LAN Chat</strong><div class="small" id="install-how"></div></div>
+        <button class="icon small-x" id="install-close" aria-label="Hide tip">✕</button>
+      </div>
+
+      <button class="primary new-chat" id="new-chat-btn">＋ New chat</button>
+      <p id="conv-empty" class="muted center empty-list">No chats yet.<br />Tap “New chat” to start one.</p>
       <ul id="conv-list" class="conv-list"></ul>
     </aside>
 
     <main class="chat">
       <header class="bar">
         <button class="icon back" id="back-btn" aria-label="Back to chats">‹</button>
+        <span class="avatar" id="chat-avatar" hidden></span>
         <div class="chat-title">
           <strong id="chat-name">Select a chat</strong>
           <div id="chat-sub" class="muted small"></div>
         </div>
+        <span id="latency" class="latency" title="Round-trip time to the server"></span>
       </header>
-      <ol id="messages" class="messages" aria-live="polite"></ol>
+      <div class="messages-wrap">
+        <ol id="messages" class="messages" aria-live="polite"></ol>
+        <button id="jump-btn" class="jump-btn" type="button" hidden></button>
+      </div>
       <form id="composer" class="composer" hidden>
-        <textarea id="composer-input" rows="1" placeholder="Message" maxlength="4000" enterkeyhint="send"></textarea>
+        <textarea id="composer-input" rows="1" placeholder="Message" maxlength="4000"></textarea>
         <button type="submit" class="primary send" aria-label="Send">➤</button>
       </form>
     </main>
   </section>
+
+  <!-- connection state + incoming-message pop-up (fixed at the top) -->
+  <div id="conn-banner" class="conn-banner" role="status" hidden></div>
+  <div id="toast" class="toast" role="status" hidden></div>
 
   <!-- ============ new chat dialog ============ -->
   <dialog id="new-chat-dialog">
