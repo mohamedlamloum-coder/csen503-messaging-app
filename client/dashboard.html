@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <style>
     body { padding: 16px; max-width: 1000px; margin: 0 auto; }
-    h1 { color: var(--accent); margin: 0 0 4px; }
+    h1 { margin: 0 0 4px; background: var(--flag-text); -webkit-background-clip: text; background-clip: text; color: transparent; width: fit-content; }
     .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 16px 0; }
     .card { background: var(--panel); border-radius: 14px; padding: 14px; }
     .card .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -18,11 +18,30 @@
     th { font-size: 12px; color: var(--muted); font-weight: 600; }
     h2 { font-size: 16px; margin: 20px 0 8px; }
     .wrap { overflow-x: auto; }
+    .join { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; background: var(--panel); border-radius: 14px; padding: 16px; margin-top: 16px; }
+    .join .qr { background: #fff; border-radius: 12px; padding: 8px; width: 196px; height: 196px; flex: none; }
+    .join .qr svg { width: 100%; height: 100%; display: block; }
+    .join h2 { margin: 0 0 6px; }
+    .join .url { font-size: 22px; font-weight: 700; color: var(--accent); word-break: break-all; }
+    .join { border-top: 4px solid transparent; border-image: var(--stripe) 1; }
+    .join select { margin-top: 10px; max-width: 320px; }
+    .join-text { flex: 1; min-width: 220px; }
   </style>
+  <script src="/vendor/qrcode.js"></script>
 </head>
 <body>
   <h1>Server metrics</h1>
   <div class="muted small">Live, updated every second · <span id="conn">connecting…</span></div>
+
+  <section class="join">
+    <div class="qr" id="qr" aria-label="QR code to open the chat"></div>
+    <div class="join-text">
+      <h2>📱 Scan to join</h2>
+      <div class="muted small">Phones on the same Wi-Fi / hotspot: open the camera and point it at the code, or type:</div>
+      <div class="url" id="join-url">…</div>
+      <select id="join-select" aria-label="Network adapter"></select>
+    </div>
+  </section>
 
   <div class="cards">
     <div class="card"><div class="v" id="active">–</div><div class="k">active connections</div></div>
@@ -57,6 +76,27 @@
     const names = { mcp: 'MCP/1.0 (WebSocket)', sse: 'JSON (HTTP + SSE)', rest: 'REST (auth, convs, metrics)' };
     const fmt = (n) => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n));
     const dur = (s) => `${Math.floor(s / 3600)}h ${Math.floor((s % 3600) / 60)}m ${s % 60}s`;
+
+    // ---- "scan to join" QR code: the laptop's LAN address(es) ----
+    function showQr(url) {
+      $('join-url').textContent = url;
+      const qr = qrcode(0, 'M'); // version chosen automatically, medium error correction
+      qr.addData(url);
+      qr.make();
+      $('qr').innerHTML = qr.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+    }
+    fetch('/api/server-info')
+      .then((r) => r.json())
+      .then(({ addresses }) => {
+        const port = location.port ? `:${location.port}` : '';
+        const urls = addresses.map((a) => ({ url: `http://${a.address}${port}`, label: `${a.name}: ${a.address}${a.virtual ? ' (virtual)' : ''}` }));
+        if (!urls.length) urls.push({ url: location.origin, label: 'this address' });
+        $('join-select').replaceChildren(...urls.map((u) => el('option', { value: u.url }, u.label)));
+        $('join-select').hidden = urls.length < 2;
+        $('join-select').onchange = (e) => showQr(e.target.value);
+        showQr(urls[0].url);
+      })
+      .catch(() => showQr(location.origin));
 
     const es = new EventSource('/api/metrics/stream');
     es.onopen = () => ($('conn').textContent = 'connected');

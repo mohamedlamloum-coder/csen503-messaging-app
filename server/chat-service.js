@@ -48,7 +48,10 @@ export class ChatService {
   removeConnection(conn) {
     const set = this.connections.get(conn.user.id);
     if (!set || !set.delete(conn)) return;
-    if (set.size === 0) this.connections.delete(conn.user.id);
+    if (set.size === 0) {
+      this.connections.delete(conn.user.id);
+      this.repo.setLastSeen(conn.user.id, Date.now()); // last device left => "last seen"
+    }
     console.log(`[-] ${conn.user.username} disconnected from ${conn.protocol}`);
     this.broadcastPresence();
   }
@@ -80,9 +83,56 @@ export class ChatService {
     }
   }
 
+  presence() {
+    return { online: this.onlineUsernames(), lastSeen: this.repo.lastSeenMap() };
+  }
+
   broadcastPresence() {
-    const online = this.onlineUsernames();
-    this.forEachConnectionOf([...this.connections.keys()], (c) => c.deliverEvent('presence', { online }));
+    const data = this.presence();
+    this.forEachConnectionOf([...this.connections.keys()], (c) => c.deliverEvent('presence', data));
+  }
+
+  /** User ids of a conversation's members, after checking `user` belongs to it. */
+  membersFor(user, convId) {
+    convId = Number(convId);
+    if (!Number.isInteger(convId)) throw new ChatError('BAD_CONV', 'Conversation id must be an integer');
+    if (!this.repo.isMember(convId, user.id)) throw new ChatError('FORBIDDEN', 'Not a member of this conversation', 403);
+    return { convId, memberIds: this.repo.memberIds(convId) };
+  }
+
+  // ---------------- typing indicator ----------------
+
+  /**
+   * "Ali is typing…". Not stored: it is only forwarded to the OTHER members
+   * who are online right now. Clients expire it after a few seconds, so a lost
+   * "stopped typing" can never leave the indicator stuck.
+   */
+  setTyping(user, convId, typing) {
+    const c = this.membersFor(user, convId);
+    const others = c.memberIds.filter((id) => id !== user.id);
+    const data = { convId: c.convId, username: user.username, displayName: user.displayName, typing: !!typing };
+    this.forEachConnectionOf(others, (conn) => conn.deliverEvent('typing', data));
+  }
+
+  // ---------------- delivery / read receipts ----------------
+
+  /**
+   * A client confirms it has RECEIVED (kind = "delivered") or SHOWN on screen
+   * (kind = "read") every message of a conversation up to `seq`. One cursor per
+   * member is enough because seq numbers are ordered — no per-message rows.
+   * The new cursors are pushed to every member so senders see ✓✓ live.
+   */
+  receipt(user, convId, kind, seq) {
+    if (kind !== 'delivered' && kind !== 'read') throw new ChatError('BAD_KIND', 'kind must be delivered or read');
+    seq = Number(seq);
+    if (!Number.isInteger(seq) || seq < 0) throw new ChatError('BAD_SEQ', 'seq must be a positive integer');
+    const c = this.membersFor(user, convId);
+    const r = this.repo.updateReceipt(c.convId, user.id, kind, seq);
+    if (r.changed) {
+      const data = { convId: c.convId, username: user.username, deliveredSeq: r.deliveredSeq, readSeq: r.readSeq };
+      this.forEachConnectionOf(c.memberIds, (conn) => conn.deliverEvent('receipt', data));
+    }
+    return r;
   }
 
   // ---------------- messages ----------------
