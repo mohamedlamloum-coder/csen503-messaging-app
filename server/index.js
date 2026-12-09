@@ -9,7 +9,6 @@
  * http://<laptop-LAN-IP>:3000 — the address is printed at start-up.
  */
 import http from 'node:http';
-import { networkInterfaces } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 
@@ -20,6 +19,7 @@ import { Metrics } from './metrics.js';
 import { createApiHandler } from './protocols/http-api.js';
 import { attachMcpProtocol } from './protocols/mcp-ws.js';
 import { createStaticHandler } from './static.js';
+import { lanAddresses } from './network.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PORT = Number(process.env.PORT) || 3000;
@@ -53,18 +53,13 @@ server.on('clientError', (err, socket) => {
 
 attachMcpProtocol(server, { chat, auth, metrics });
 
-/** IPv4 addresses of this machine on the local network(s). */
-function lanAddresses() {
-  return Object.entries(networkInterfaces())
-    .flatMap(([name, list]) => (list ?? []).map((a) => ({ name, ...a })))
-    .filter((a) => a.family === 'IPv4' && !a.internal);
-}
-
 server.listen(PORT, HOST, () => {
   console.log(`\nCSEN 503 messaging server running on port ${PORT}`);
   console.log(`  this laptop:  http://localhost:${PORT}`);
-  for (const a of lanAddresses()) console.log(`  phones (${a.name}): http://${a.address}:${PORT}`);
-  console.log(`  dashboard:    http://localhost:${PORT}/dashboard\n`);
+  for (const a of lanAddresses()) {
+    console.log(`  phones (${a.name}): http://${a.address}:${PORT}${a.virtual ? '   (virtual adapter - phones cannot use this one)' : ''}`);
+  }
+  console.log(`  dashboard:    http://localhost:${PORT}/dashboard   (shows a QR code phones can scan)\n`);
 });
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
