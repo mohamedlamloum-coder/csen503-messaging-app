@@ -14,6 +14,7 @@
  * same clock => latency numbers are exact (no clock-sync problem between phones).
  * Results are printed and written to docs/benchmark-results.md.
  */
+import http from 'node:http';
 import WebSocket from 'ws';
 import { performance } from 'node:perf_hooks';
 import { randomUUID } from 'node:crypto';
@@ -29,6 +30,9 @@ const CLIENT_COUNTS = (args.clients ?? '2,4,8,16').split(',').map(Number);
 const MESSAGES_PER_CLIENT = Number(args.messages ?? 30);
 const PROTOCOLS = (args.protocols ?? 'mcp,sse').split(',');
 const SEND_INTERVAL_MS = Number(args.interval ?? 10);
+const SIZES = (args.sizes ?? '50,1000,4000').split(',').map(Number); // message sizes (characters) for the size test
+const SIZE_CLIENTS = 4;
+const REPEAT = Number(args.repeat ?? 5); // runs per scenario; the median run is reported
 const RUN = Date.now().toString(36);
 
 // ---------------- helpers ----------------
@@ -41,6 +45,29 @@ async function rest(method, path, token, body) {
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error(`${method} ${path} -> ${res.status} ${data?.error ?? ''}`);
   return data;
+}
+
+/**
+ * POST one chat message over a keep-alive connection, as a browser does.
+ * Not fetch(): Node's fetch added up to ~16 ms of its own waiting per request on
+ * Windows, which made the HTTP protocol look about 10x slower than it is.
+ */
+const agent = new http.Agent({ keepAlive: true });
+function postMessage(token, body) {
+  return new Promise((resolve, reject) => {
+    const data = Buffer.from(JSON.stringify(body));
+    const req = http.request(
+      BASE + '/api/messages',
+      { method: 'POST', agent, headers: { 'Content-Type': 'application/json', 'Content-Length': data.length, Authorization: `Bearer ${token}` } },
+      (res) => {
+        res.resume();
+        res.on('end', () => (res.statusCode === 200 ? resolve() : reject(new Error(`POST /api/messages -> ${res.statusCode}`))));
+      },
+    );
+    req.setNoDelay(true);
+    req.on('error', reject);
+    req.end(data);
+  });
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const percentile = (sorted, p) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : 0);
@@ -110,7 +137,7 @@ class SseClient {
     return readyPromise;
   }
   send(convId, id, body) {
-    rest('POST', '/api/messages', this.token, { id, convId, body, clientTs: Date.now() }).catch((e) => console.error(e.message));
+    postMessage(this.token, { id, convId, body, clientTs: Date.now() }).catch((e) => console.error(e.message));
   }
   close() {
     this.abort.abort();
@@ -118,11 +145,12 @@ class SseClient {
 }
 
 // ---------------- one scenario ----------------
-async function scenario(protocol, n) {
+async function scenario(protocol, n, size = 50) {
+  const tag = randomUUID().slice(0, 4);
   // users + group
   const users = [];
   for (let i = 0; i < n; i++) {
-    users.push(await rest('POST', '/api/register', null, { username: `b${RUN}${protocol}${n}_${i}`.slice(0, 20), password: 'bench-pass' }));
+    users.push(await rest('POST', '/api/register', null, { username: `b${tag}${RUN}${i}`.slice(0, 20), password: 'bench-pass' }));
   }
   const group = await rest('POST', '/api/conversations', users[0].token, {
     kind: 'group',
@@ -156,7 +184,7 @@ async function scenario(protocol, n) {
     const sender = clients[k % n];
     const id = randomUUID();
     sentAt.set(id, performance.now());
-    sender.send(group.id, id, `bench message ${k} ${'x'.repeat(40)}`);
+    sender.send(group.id, id, `${k} `.padEnd(size, 'x'));
     if (SEND_INTERVAL_MS) await sleep(SEND_INTERVAL_MS);
   }
   // wait for everything to arrive (or give up after 10 s of silence)
@@ -176,6 +204,7 @@ async function scenario(protocol, n) {
   const avg = latencies.reduce((s, x) => s + x, 0) / (latencies.length || 1);
   return {
     protocol,
+    size,
     clients: n,
     sent: total,
     deliveries: expected,
@@ -189,15 +218,36 @@ async function scenario(protocol, n) {
   };
 }
 
+/** Repeat a scenario and keep the run with the median average, so one laptop hiccup can't decide the result. */
+async function medianRun(...scenarioArgs) {
+  const runs = [];
+  for (let i = 0; i < REPEAT; i++) runs.push(await scenario(...scenarioArgs));
+  const lost = runs.reduce((s, r) => s + r.lost, 0);
+  const duplicates = runs.reduce((s, r) => s + r.duplicates, 0);
+  runs.sort((a, b) => a.avg - b.avg);
+  return { ...runs[Math.floor(REPEAT / 2)], lost, duplicates }; // loss and duplicates are totals of all runs
+}
+
 // ---------------- main ----------------
+await scenario('mcp', 4); // warm-up, so the first measured row is not slowed by start-up work
+await scenario('sse', 4);
 const results = [];
 console.log(`Benchmark against ${BASE} — ${MESSAGES_PER_CLIENT} messages per client, ${SEND_INTERVAL_MS} ms apart\n`);
 for (const protocol of PROTOCOLS) {
   for (const n of CLIENT_COUNTS) {
     process.stdout.write(`  ${protocol.padEnd(4)} with ${String(n).padStart(2)} clients ... `);
-    const r = await scenario(protocol, n);
+    const r = await medianRun(protocol, n);
     results.push(r);
     console.log(`avg ${r.avg} ms, p95 ${r.p95} ms, lost ${r.lost}, dup ${r.duplicates}`);
+  }
+}
+
+const sizeResults = [];
+for (const size of SIZES) {
+  for (const protocol of PROTOCOLS) {
+    const r = await medianRun(protocol, SIZE_CLIENTS, size);
+    sizeResults.push(r);
+    console.log(`  ${protocol.padEnd(4)} with ${size}-character messages: avg ${r.avg} ms, p95 ${r.p95} ms`);
   }
 }
 
@@ -205,13 +255,19 @@ const header = '| Protocol | Clients | Msgs sent | Deliveries | Avg latency (ms)
 const rows = results.map(
   (r) => `| ${r.protocol === 'mcp' ? 'MCP/1.0 (WebSocket)' : 'JSON (HTTP + SSE)'} | ${r.clients} | ${r.sent} | ${r.deliveries} | ${r.avg} | ${r.p50} | ${r.p95} | ${r.max} | ${r.throughput} | ${r.lost} | ${r.duplicates} |`,
 );
+const sizeTable = [
+  '| Protocol | Message size (characters) | Clients | Deliveries | Avg latency (ms) | p95 | Lost | Duplicates |',
+  '|' + ' --- |'.repeat(8),
+  ...sizeResults.map((r) => `| ${r.protocol === 'mcp' ? 'MCP/1.0 (WebSocket)' : 'JSON (HTTP + SSE)'} | ${r.size} | ${r.clients} | ${r.deliveries} | ${r.avg} | ${r.p95} | ${r.lost} | ${r.duplicates} |`),
+].join('\n');
 const table = [header, '|' + ' --- |'.repeat(11), ...rows].join('\n');
-console.log('\n' + table);
+console.log('\n' + table + '\n\n' + sizeTable);
 
 await mkdir(new URL('../docs/', import.meta.url), { recursive: true });
 await writeFile(
   new URL('../docs/benchmark-results.md', import.meta.url),
   `# Benchmark results\n\nGenerated ${new Date().toISOString()} against ${BASE}.\n` +
-    `${MESSAGES_PER_CLIENT} messages per client, one every ${SEND_INTERVAL_MS} ms, all clients in one group (full fan-out).\n\n${table}\n`,
+    `${MESSAGES_PER_CLIENT} messages per client, one every ${SEND_INTERVAL_MS} ms, all clients in one group (full fan-out).\n` +
+    `Each row is the median of ${REPEAT} runs; lost and duplicates are totals of all runs.\n\n## Clients and protocols (50-character messages)\n\n${table}\n\n## Message size\n\n${sizeTable}\n`,
 );
 console.log('\nSaved to docs/benchmark-results.md');

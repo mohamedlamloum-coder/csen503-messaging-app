@@ -3,6 +3,7 @@
 A laptop runs the server; each team member's phone opens the client in its browser over the same Wi-Fi.
 Two application-layer protocols are implemented and can be switched live from the app:
 **MCP/1.0** (our custom text protocol over WebSocket) and **JSON over HTTP + Server-Sent Events**.
+Design document: [LAN-Chat-Design-Document.pdf](LAN-Chat-Design-Document.pdf).
 Additional features: **(1) user registration + persistent SQLite history** and **(2) group chats**.
 
 ## 1. How to run
@@ -112,16 +113,16 @@ Additional features: **(1) user registration + persistent SQLite history** and *
   - stored messages and duplicates suppressed
   - online users
   - each phone's measured round-trip time
-- **Benchmark method:** N clients in one group, each sending 30 messages 10 ms apart. Every delivery to every member counts, and all clients share one clock, so latency is exact. The table below is from the laptop alone (localhost); run it again on your hardware.
+- **Benchmark method:** N clients in one group, each sending 30 messages 10 ms apart. Every delivery to every member counts, and all clients share one clock, so latency is exact. Messages have 50 characters, and each row is the median of 5 runs. The table below is from the laptop alone (localhost); full results are in `docs/benchmark-results.md`.
 
 | Protocol | Clients | Deliveries | Avg latency (ms) | p95 (ms) | Delivered msg/s | Lost | Dup |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| MCP/1.0 (WebSocket) | 2 | 120 | 1.09 | 1.56 | 128 | 0 | 0 |
-| MCP/1.0 (WebSocket) | 16 | 7680 | 1.10 | 1.61 | 1026 | 0 | 0 |
-| JSON (HTTP + SSE) | 2 | 120 | 11.14 | 18.31 | 120 | 0 | 0 |
-| JSON (HTTP + SSE) | 16 | 7680 | 10.15 | 18.39 | 1026 | 0 | 0 |
+| MCP/1.0 (WebSocket) | 2 | 120 | 1.26 | 2.53 | 128 | 0 | 0 |
+| MCP/1.0 (WebSocket) | 16 | 7680 | 1.90 | 2.80 | 1024 | 0 | 0 |
+| JSON (HTTP + SSE) | 2 | 120 | 2.20 | 4.21 | 128 | 0 | 0 |
+| JSON (HTTP + SSE) | 16 | 7680 | 2.96 | 4.31 | 1020 | 0 | 0 |
 
-- **Metric 1 — Protocol comparison / latency:** MCP is about 10× faster end to end. SSE pays for a separate HTTP request per message (header parsing plus request/response), while MCP reuses one open full-duplex socket.
-- **Metric 2 — Scalability:** latency stays flat from 2 to 16 clients (8× more connections, 64× more deliveries) with zero loss and zero duplicates. Throughput grows linearly with the fan-out.
-- **Metric 3 — Network conditions (to measure on real phones):** stand near the access point and then far from it (or behind walls), and record the RTT each phone reports on the dashboard for both protocols. Put the results in a table here.
+- **Metric 1 — Protocol comparison / latency:** MCP is 1.3 to 1.7 times faster end to end. SSE pays for a separate HTTP request per message (header parsing plus request/response), while MCP reuses one open full-duplex socket.
+- **Metric 2 — Scalability:** average latency rises by less than 1 ms from 2 to 16 clients (8× more connections, 64× more deliveries) with zero loss and zero duplicates. Throughput grows linearly with the fan-out.
+- **Metric 3 — Message size (4 clients):** going from 50 to 4,000 characters raises average latency from 1.23 to 2.31 ms on MCP and from 2.01 to 2.64 ms on SSE. Most of the time is a fixed cost per message.
 - **Additional-feature comparison:** cost of persistence. Switching SQLite from `synchronous=FULL` to `NORMAL` (WAL) cut MCP p50 latency from about 4.7 ms to about 1.0 ms (an fsync on every commit versus at checkpoints).
